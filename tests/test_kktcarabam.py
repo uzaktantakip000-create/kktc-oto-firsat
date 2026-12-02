@@ -17,6 +17,12 @@ from infrastructure.collectors.kktcarabam import card_to_listing, parse_detail, 
 FIX = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _detail_pages_on(monkeypatch):
+    """Bu dosya ilan sayfası mekanizmasını (eski şablon) sınar; canlıda 02.12.2026'dan beri kapalı (`kka.DETAIL_PAGES_ON`, yeni site)."""
+    monkeypatch.setattr(kka, "DETAIL_PAGES_ON", True)
+
+
 def test_list_cards():
     cards = parse_list((FIX / "kktcarabam_list.html").read_text())
     assert len(cards) >= 10
