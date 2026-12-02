@@ -5,7 +5,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 from selectolax.parser import HTMLParser
@@ -16,7 +16,9 @@ from domain.photo_date import kktcarabam_photo_time
 from domain.price import parse_price
 
 BASE = "https://www.kktcarabam.com"
-LIST_URL = BASE + "/kategori/satilik-otomobil"  # sirala= parametresi robots.txt ile yasak: kullanılmaz
+# 28.11.2026: site yeni altyapıya geçti; eski /kategori/satilik-otomobil adresi buraya yönleniyor (301). İlan adresleri de değişti:
+# /ilan/<9 haneli numara>/<başlık>; eski 6 haneli numaralar yeni sitede yok (eski kayıtlarla numara eşleşmez).
+LIST_URL = BASE + "/vasita/otomobil"  # sirala= parametresi robots.txt ile yasak: kullanılmaz
 CRAWL_DELAY = 3.0  # nazik hız: ilan sayfası istekleri arasında (diğer tarayıcı-parmak izli kaynaklarla aynı: Mezunum, KibrisCars, SahibindenArabaKibris)
 DETAIL_TIMEOUT_MS = 25_000  # tek ilan sayfası için sınır (liste sayfası oturum varsayılanı 60 sn)
 PROXY_ENV = "KIBRIS_PROXY_URL"  # KibrisArabaAl ile aynı çıkış hattı (application/kaa_gate.PROXY_ENV ile aynı değişken; VPS'te bot.env'de); koda/loga yazılmaz
@@ -34,6 +36,15 @@ class Card:
     label: str = ""  # görsel üstündeki "Mercedes-Benz E Serisi"
     photo_url: str | None = None  # kartın kapak fotoğrafı (liste kartı); yükleme anı adresinde: /uploads/images/YYYY/MM/DD/HH/...
     photo_at: datetime | None = None  # fotoğrafın yükleme anı (UTC; `domain.photo_date`); adres yok/bozuk/tanınmıyorsa None
+    # Yeni site kartı (02.12.2026, `article.lc`) bunları da taşır; eski kartta boş kalır
+    new_layout: bool = False
+    year_text: str = ""  # "2012"
+    gear_text: str = ""  # "Otomatik"
+    fuel_text: str = ""  # "Benzin", "Mild Hibrit Benzin"
+    km_text: str = ""  # "146.388 km" / "72.000 mil"
+    seller: str = ""  # "Sahibinden" ya da galeri adı
+    person: bool = False  # satıcı simgesi kişi (sahibinden)
+    location_text: str = ""  # "Gazimağusa, Çanakkale"
 
 
 def _photo_url(src: str | None) -> str | None:
@@ -47,9 +58,44 @@ def _photo_url(src: str | None) -> str | None:
         return None
 
 
-def parse_list(html: str) -> list[Card]:
+def _text(node, sel: str) -> str:
+    n = node.css_first(sel)
+    return n.text(strip=True) if n is not None else ""
+
+
+def _parse_new_cards(tree: HTMLParser) -> list[Card]:
+    """Yeni site kartı (02.12.2026 örneği: tests/fixtures/kktcarabam_list_v2.html). Kartta yıl, vites, yakıt, km, satıcı ve konum yazar.
+    Karttaki "Bugün / 5 gün önce" yazısı KULLANILMAZ: site eski ilanı öne çekince de "Bugün" yazıyor (örnekte 13 eski ilan). İlanın açılış günü
+    için kapak fotoğrafının adresindeki tarih kullanılır (`domain.photo_date`)."""
     cards = []
-    for a in HTMLParser(html).css("a.ilan"):
+    for art in tree.css("article.lc"):
+        link = art.css_first("a.lc__link")
+        href = link.attributes.get("href", "") if link is not None else ""
+        m = re.search(r"/ilan/(\d{5,})(?:/|$)", href)
+        if not m:
+            continue
+        specs = {}
+        for li in art.css("li.lcs__item"):
+            v = li.css_first(".lcs__v")
+            specs[li.attributes.get("data-field") or ""] = v.text(strip=True) if v is not None else ""
+        img = art.css_first("img.lc__img")
+        photo = _photo_url((img.attributes.get("src") or img.attributes.get("data-src")) if img is not None else None)
+        ico = art.css_first(".lc__seller-ico")
+        cards.append(Card(
+            m.group(1), urljoin(BASE + "/", href), _text(art, "h3.lc__title"), _text(art, ".lc__price"), "", photo,
+            kktcarabam_photo_time(photo), new_layout=True, year_text=specs.get("yil", ""), gear_text=specs.get("vites_tipi", ""),
+            fuel_text=specs.get("yakit_turu", ""), km_text=specs.get("kilometre", ""), seller=_text(art, ".lc__seller-name"),
+            person="is-person" in (ico.attributes.get("class") or "" if ico is not None else ""), location_text=_text(art, ".lc__loc"),
+        ))
+    return cards
+
+
+def parse_list(html: str) -> list[Card]:
+    tree = HTMLParser(html)
+    if tree.css_first("article.lc") is not None:  # yeni site (28.11.2026'dan beri)
+        return _parse_new_cards(tree)
+    cards = []
+    for a in tree.css("a.ilan"):
         href = a.attributes.get("href", "")
         m = re.search(r"/(\d{5,})-", href)
         if not m:
@@ -224,7 +270,10 @@ def card_to_listing(card: Card) -> dict | None:
     sayfa açılamazsa ilan böyle, kart haliyle kaydedilir.
 
     Başlık: '2013 Model Otomatik Mercedes-Benz E Serisi'; adres: '/263800-mercedes-benz-e-serisi-girne-dizel-otomatik'.
+    Yeni site kartı (`Card.new_layout`) `_new_card_to_listing` ile okunur.
     """
+    if card.new_layout:
+        return _new_card_to_listing(card)
     m = re.match(r"(\d{4}) Model (\w+) ", card.title)
     if not m or not card.label:
         return None
@@ -247,5 +296,68 @@ def card_to_listing(card: Card) -> dict | None:
         "raw_text": card.title,
         "urgency_signals": [] if price else ["fiyatsiz"],
         "seller_type": "bilinmiyor",
+        "url": card.url,
+    }
+
+
+def _new_fuel(text: str) -> str | None:
+    """Yeni kartın yakıt yazısı: "Mild Hibrit Benzin" -> hibrit (sıra önemli: hibrit, benzin kelimesinden önce bakılır)."""
+    t = (text or "").lower()
+    for key, val in (("hibrit", "hibrit"), ("elektrik", "elektrikli"), ("dizel", "dizel"), ("lpg", "lpg"), ("benzin", "benzin")):
+        if key in t:
+            return val
+    return None
+
+
+def _new_km(text: str) -> int | None:
+    """"146.388 km" -> 146388. Birim mil ise ("72.000 mil") km bilinmiyor sayılır (çevrilmez; `domain.freetext_parser` ile aynı kural)."""
+    t = (text or "").strip().lower()
+    if not t.endswith("km"):
+        return None
+    digits = re.sub(r"\D", "", t)
+    return int(digits) if digits and int(digits) > 0 else None
+
+
+def _new_card_to_listing(card: Card) -> dict | None:
+    """Yeni site kartı -> ilan. Başlık: '2012 Model Volkswagen Polo 1.2 TSI Otomatik Vites': marka ilk kelime, model motor hacmine ("1.2")
+    kadar, gerisi varyant. Yıl/vites/yakıt/km kartın kendi alanlarından. İlan tarihi (`posted_at`) = kapak fotoğrafının yüklendiği GÜN (UTC gece
+    yarısı, diğer siteler gibi); fotoğraf tarihi yoksa boş. Gizli fiyat ("£ --,---") fiyatsız sayılır."""
+    year = re.sub(r"\D", "", card.year_text)
+    m = re.match(r"(\d{4}) Model (.+)$", card.title.strip())
+    if not m or not year:
+        return None
+    name = re.sub(r"\s+(?:Yarı Otomatik|Otomatik|Manuel|Tiptronik|Triptonik|[^\s]+) Vites$", "", m.group(2).strip())
+    brand, _, rest = name.partition(" ")
+    if not brand or not rest:
+        return None
+    words = rest.split()
+    cut = next((i for i, w in enumerate(words) if re.fullmatch(r"\d\.\d", w)), len(words))
+    model = " ".join(words[:cut]) or rest
+    variant = " ".join(words[cut:]) or None
+    price = parse_price(card.price_text)
+    posted = card.photo_at
+    if posted is not None:
+        local_day = (posted + timedelta(hours=3)).date()  # fotoğraf anı KKTC gününe (photo_date: yerel saat -3 sa ile UTC'ye çevrildi)
+        posted = datetime(local_day.year, local_day.month, local_day.day, tzinfo=timezone.utc)
+    person = card.person or card.seller.strip().lower() == "sahibinden"
+    seller = None if person or not card.seller.strip() else card.seller.strip()
+    return {
+        "brand": brand,
+        "model": model,
+        "variant": variant,
+        "year": int(year),
+        "transmission": canon_transmission(card.gear_text) or None,
+        "fuel": _new_fuel(card.fuel_text),
+        "km": _new_km(card.km_text),
+        "location": card.location_text or None,
+        "price_raw": card.price_text,
+        "price_amount": price.amount if price else None,
+        "currency": price.currency if price else None,
+        "currency_guess": price.currency_guess if price else False,
+        "raw_text": card.title,
+        "posted_at": posted,
+        "seller_handle": seller,
+        "seller_type": "bireysel" if person else "galeri" if seller else "bilinmiyor",
+        "urgency_signals": [] if price else ["fiyatsiz"],
         "url": card.url,
     }

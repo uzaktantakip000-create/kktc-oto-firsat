@@ -15,6 +15,10 @@ DETAIL_PAUSE = timedelta(hours=24)  # hiçbir ilan sayfası okunamayan (hepsi en
 _PAUSE_SKEW = timedelta(minutes=5)  # saat farkı payı: kayıt DETAIL_PAUSE + bu süreden fazla ilerideyse bozuk sayılır (sonsuza kadar duraklamasın)
 PAUSE_ALERT_KEY = "kka_detail_pause"  # sahibe duraklatma uyarısı (notify_owner tekrar sınırı: 24 saatte bir)
 PAUSE_ALERT = "⚠️ KKTCarabam ilan sayfaları engelli (403): 24 saat yalnız liste okunuyor; bu sürede km/tarih/satıcı yok."
+# 02.12.2026: site yeni altyapıya geçti (28.11). İlan sayfasının yeni şablonu henüz örneklenmedi; eski `parse_detail` onu tanımaz ve her turda
+# 3 boş istekten sonra yanlış "403" uyarısı verirdi. Yeni kart km, konum, satıcı ve fotoğraf gününü zaten taşıyor: ilan sayfaları KAPALI.
+# Eksik kalan tek alan direksiyon (eskiden de sayfalar Cloudflare'de engelli olduğu için çoğu ilanda boştu).
+DETAIL_PAGES_ON = False
 BACKFILL_MAX = 3  # tamamlama: başarılı bir turda en çok bu kadar eski ilanın sayfası (km/tarih/satıcı eksik, son 3 gün)
 
 
@@ -189,7 +193,7 @@ def collect_kktcarabam(repo: Repository, source: dict, clock=time.monotonic, now
     now = now or datetime.now(timezone.utc)
     known = repo.known_item_ids(source["id"])
     with kktcarabam.open_session() as session:
-        html = kktcarabam.fetch_html(session, f"{kktcarabam.LIST_URL}?p=1")
+        html = kktcarabam.fetch_html(session, kktcarabam.LIST_URL)
         if html is None:  # engel/zaman aşımı: sessiz "başarılı tur" değil hata (sayaç + alarm, kaynak "kontrol edildi" işaretlenmez)
             stats.blocked = True
             raise RuntimeError(f"{source['name']}: liste sayfası alınamadı (engel ya da zaman aşımı olabilir)")
@@ -198,11 +202,11 @@ def collect_kktcarabam(repo: Repository, source: dict, clock=time.monotonic, now
         if not cards:  # sayfa geldi ama hiç ilan kartı yok: şablon değişmiş ya da engel/boş sayfa
             raise RuntimeError(f"{source['name']}: liste sayfasında hiç ilan kartı bulunamadı — site şablonu değişmiş ya da engel sayfası olabilir")
         repo.mark_alive(source["id"], [c.item_id for c in cards if c.item_id in known])  # listede görüldü: canlı
-        paused_until = _paused_until(repo, now)
+        paused_until = _paused_until(repo, now) if DETAIL_PAGES_ON else None
         stats.detail_paused = paused_until is not None
         if paused_until is not None:
             _remind_pause(repo, paused_until)
-        reader, handled = (None if paused_until else _DetailReader(session, stats, clock)), set()
+        reader, handled = (None if paused_until or not DETAIL_PAGES_ON else _DetailReader(session, stats, clock)), set()
         for card in cards:
             if card.item_id in known or card.item_id in handled:  # bilinen kartın sayfası açılmaz; aynı numara iki kez işlenmez
                 continue
