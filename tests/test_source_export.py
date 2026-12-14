@@ -55,14 +55,15 @@ def test_facebook_candidates_are_written_for_the_reader_to_join_but_never_closed
 
 
 class ExportRepo:
-    def __init__(self, rows):
-        self.rows, self.conn = rows, self
+    def __init__(self, rows, leaving=()):
+        self.rows, self.conn, self.leaving, self._sql = rows, self, list(leaving), ""
 
     def execute(self, sql, params=()):
+        self._sql = sql
         return self
 
     def fetchall(self):
-        return self.rows
+        return [{"key": f"fb_cikis:{k}"} for k in self.leaving] if "bot_state" in self._sql else self.rows
 
 
 def test_export_writes_atomically_once_and_only_where_the_folder_exists(tmp_path):
@@ -90,3 +91,16 @@ def test_tick_unit_owns_the_shared_folder():
     unit = open("deploy/bot/kktc-tick.service", encoding="utf-8").read()
     assert "StateDirectory=kktc-kaynaklar" in unit and "StateDirectoryMode=0755" in unit
     assert source_export.EXPORT_PATH == "/var/lib/kktc-kaynaklar/kaynaklar.json"
+
+
+def test_groups_left_for_low_activity_carry_the_leave_flag_for_the_reader(tmp_path):
+    """14.12.2026 (application/fb_prune): aktifliği kötü diye kapatılan grubun "pasif" satırında "cik": true; okuyucu üyeyse ayrılır.
+    Kaydı olmayan kapalı grup ve açık grup işaret almaz."""
+    rows = [src("f1", "facebook", "Ölü", "https://www.facebook.com/groups/111/", status="pasif"),
+            src("f2", "facebook", "Kapalı", "https://www.facebook.com/groups/222/", status="pasif"),
+            src("f3", "facebook", "Açık", "https://www.facebook.com/groups/333/")]
+    items = {i["anahtar"]: i for i in source_export.build(rows, frozenset({"fb:111", "fb:333"}))}
+    assert items["fb:111"]["cik"] is True and "cik" not in items["fb:222"] and "cik" not in items["fb:333"]
+    path = tmp_path / "kaynaklar.json"
+    assert source_export.export_social_sources(ExportRepo(rows, ["fb:111"]), str(path)) is True
+    assert [i.get("cik") for i in json.loads(path.read_text())["kaynaklar"]] == [True, None, None]

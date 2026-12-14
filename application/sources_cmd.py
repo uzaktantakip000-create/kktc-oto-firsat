@@ -158,9 +158,13 @@ def _source_stats(platform: str, row: dict) -> dict | None:
     return item if isinstance(item, dict) else None
 
 
-def _social_row_line(platform: str, r: dict) -> str:
+def _social_row_line(platform: str, r: dict, repo=None) -> str:
     name = _label(r)
     if not _is_open(r):
+        if platform == "facebook" and repo is not None:
+            from application import fb_prune  # tembel: fb_prune bu modülü içe aktarır
+            if fb_prune.left(repo, key_of_url(platform, r["url"])) is not None:
+                return f"⛔ {name} — {fb_prune.LABEL}"
         return f"⏸ {name} — kapalı"
     st = _source_stats(platform, r)
     if st is None:
@@ -242,7 +246,7 @@ def category(repo, platform: str, now: datetime | None = None) -> tuple[str, dic
         if platform == "web":
             lines.append(_web_line(r))
         else:
-            lines.append(_social_row_line(platform, r))
+            lines.append(_social_row_line(platform, r, repo))
         if _is_open(r):
             keyboard.append([_btn(f"⏸ Kapat · {_handle(r)}"[:60], f"src:off:{r['id']}")])
         elif has_reader(r):
@@ -294,6 +298,9 @@ def toggle(repo, source_id: str, want_open: bool) -> tuple[bool, str, str | None
         return False, _daily_text(platform), platform
     _set_status(repo, row["id"], "aktif")
     _note_open(repo, platform, now)
+    if platform == "facebook":
+        from application import fb_prune  # tembel: fb_prune bu modülü içe aktarır
+        fb_prune.reopened(repo, key_of_url(platform, row["url"]) or "", now)
     return True, f"▶️ {row['name']} açıldı. {_when(platform)}", platform
 
 

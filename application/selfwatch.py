@@ -447,13 +447,14 @@ def handoff_check(repo, now: datetime, path: str | None = None) -> None:
 def join_check(repo, now: datetime, path: str | None = None) -> None:
     """Her VPS turunda (gece de): okuyucunun Facebook grubu katılım sonuçları ve keşfettiği gruplar (application/fb_join). Durum dosyası
     yoksa/alan yoksa hiçbir şey."""
-    from application import fb_join  # tembel: kaynak yönetiminin bağımlılıkları yalnız VPS turunda yüklenir
+    from application import fb_join, fb_prune  # tembel: kaynak yönetiminin bağımlılıkları yalnız VPS turunda yüklenir
     data = read_social(path)
     if data is None:  # okuyucu yok (GitHub/yerel) ya da dosya bozuk: hiçbir şey yapılmaz (gölge süresi de beklemede kalır)
         return
     fb_join.check(repo, data, now)
     fb_join.membership(repo, data)  # açık sanılıp üye olmadan okunamayan grup katılma sırasına
     fb_join.discover(repo, data, now)  # okuyucunun bulduğu yeni gruplar (platformlar.facebook.kesif)
+    fb_prune.prune(repo, data, now)  # aktifliği kötü gruptan çık (sahip 14.12.2026)
     fb_join.promote(repo, now)  # gölge süresi dolan gruplar yeşile (sahip 11.10.2026)
 
 
