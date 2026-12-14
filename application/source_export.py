@@ -28,10 +28,11 @@ OUT = "disari"  # NEVER Facebook grubunun dosyadaki durumu (Instagram'da keşif 
 RANK = {"aktif": 3, "pasif": 2, OUT: 1, "aday": 0}  # aynı anahtarda: açık > kapalı > dışarıda > aday
 
 
-def build(rows: list[dict]) -> list[dict]:
+def build(rows: list[dict], leaving: frozenset[str] = frozenset()) -> list[dict]:
     """Saf: sources satırlarından dosya kayıtları. Geçerli hesap/grup adresi olmayan satır atlanır; aktif/deneme "aktif", Facebook adayı "aday",
     dışarıda/erişilemez Facebook grubu "disari", öbür durumlar "pasif" yazılır. Aynı anahtar iki kez varsa açık > kapalı > dışarıda > aday.
-    Anahtarın dışarıda/erişilemez satırı varsa aday yazılmaz."""
+    Anahtarın dışarıda/erişilemez satırı varsa aday yazılmaz. `leaving`: aktifliği kötü diye çıkılan grupların anahtarları (application/fb_prune);
+    "pasif" satırlarına "cik": true eklenir, okuyucu üyeyse Facebook'ta gruptan ayrılır (sahip 14.12.2026)."""
     out: dict[str, dict] = {}
     never = {key_of_url(r["platform"], r["url"]) for r in rows if r["status"] in NEVER and r["platform"] in SOCIAL}
     for r in rows:
@@ -49,6 +50,8 @@ def build(rows: list[dict]) -> list[dict]:
                         else f"https://www.facebook.com/groups/{handle}/"),
                 "ad": r["name"], "oncelik": r["priority"] if type(r["priority"]) is int else 99,
                 "durum": "aktif" if r["status"] in OPEN else CANDIDATE if r["status"] == CANDIDATE else OUT if r["status"] in NEVER else "pasif"}
+        if item["durum"] == "pasif" and key in leaving and not page:
+            item["cik"] = True
         if key not in out or RANK[item["durum"]] > RANK[out[key]["durum"]]:
             out[key] = item
     return sorted(out.values(), key=lambda x: (x["platform"], x["oncelik"], x["anahtar"]))
@@ -72,7 +75,9 @@ def export_social_sources(repo, path: str | None = None, now: datetime | None = 
     rows = repo.conn.execute(
         "SELECT platform, name, url, status, priority FROM sources WHERE platform = ANY(%s) AND status = ANY(%s)",
         (list(SOCIAL), ["aktif", "deneme", "pasif", CANDIDATE, *NEVER])).fetchall()
-    items = build(rows)
+    leaving = frozenset(r["key"].split(":", 1)[1] for r in repo.conn.execute(
+        "SELECT key FROM bot_state WHERE key LIKE 'fb_cikis:%%' AND coalesce(value, '') <> ''").fetchall())
+    items = build(rows, leaving)
     if _current(path) == items:
         return False
     doc = {"surum": SCHEMA, "yazildi_utc": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"), "kaynaklar": items}
